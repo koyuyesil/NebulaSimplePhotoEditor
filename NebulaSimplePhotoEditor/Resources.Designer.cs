@@ -63,16 +63,6 @@ namespace NebulaSimplePhotoEditor {
         /// <summary>
         ///   System.Byte[] türünde yerelleştirilmiş bir kaynak arar.
         /// </summary>
-        internal static byte[] apple1 {
-            get {
-                object obj = ResourceManager.GetObject("apple1", resourceCulture);
-                return ((byte[])(obj));
-            }
-        }
-        
-        /// <summary>
-        ///   System.Byte[] türünde yerelleştirilmiş bir kaynak arar.
-        /// </summary>
         internal static byte[] no_image {
             get {
                 object obj = ResourceManager.GetObject("no_image", resourceCulture);
