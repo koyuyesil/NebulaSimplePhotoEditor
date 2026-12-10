@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -112,6 +112,23 @@ namespace NebulaSimplePhotoEditor
             var pixels = new byte[w * h * 4];
             converted.CopyPixels(pixels, w * 4, 0);
             return Create(pixels, w, h);
+        }
+
+        /// <summary>
+        /// Bazı uygulamalar panoya alfa kanalı 0 olan resim koyar (tamamen görünmez olur);
+        /// bu durumda resmi opak kabul eder.
+        /// </summary>
+        public static BitmapSource ToOpaqueIfInvisible(BitmapSource source)
+        {
+            byte[] px = GetPixels(source, out int w, out int h);
+            for (int i = 3; i < px.Length; i += 4)
+            {
+                if (px[i] != 0)
+                    return Create(px, w, h);
+            }
+            for (int i = 3; i < px.Length; i += 4)
+                px[i] = 255;
+            return Create(px, w, h);
         }
 
         private static BitmapSource Create(byte[] pixels, int width, int height)
@@ -247,6 +264,233 @@ namespace NebulaSimplePhotoEditor
             if (x < 1) return ((a + 2) * x - (a + 3)) * x * x + 1;
             if (x < 2) return (((x - 5) * x + 8) * x - 4) * a;
             return 0;
+        }
+
+        #endregion
+
+        #region Perspektif düzeltme
+
+        /// <summary>Dört noktayı sol üst, sağ üst, sağ alt, sol alt sırasına koyar.</summary>
+        public static Point[] OrderCorners(IReadOnlyList<Point> points)
+        {
+            double cx = points.Average(p => p.X), cy = points.Average(p => p.Y);
+            // Ekran koordinatlarında (y aşağı) açıya göre artan sıra saat yönündedir
+            var ordered = points.OrderBy(p => Math.Atan2(p.Y - cy, p.X - cx)).ToArray();
+            int tl = Array.IndexOf(ordered, ordered.MinBy(p => p.X + p.Y));
+            return Enumerable.Range(0, 4).Select(i => ordered[(tl + i) % 4]).ToArray();
+        }
+
+        /// <summary>Köşeler (sıralı) dışbükey ve yeterince büyük bir dörtgen oluşturuyor mu?</summary>
+        public static bool IsConvexQuad(Point[] q)
+        {
+            int sign = 0;
+            double area = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                Point a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4];
+                double cross = (b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X);
+                int s = Math.Sign(cross);
+                if (s == 0 || (sign != 0 && s != sign))
+                    return false;
+                sign = s;
+                area += a.X * b.Y - b.X * a.Y;
+            }
+            return Math.Abs(area) / 2 >= 64;
+        }
+
+        /// <summary>
+        /// Belgenin dört köşesi (TL, TR, BR, BL; resim piksel koordinatları) verilen dörtgeni
+        /// dikdörtgene açar: eğik çekilmiş fotoğraf, düz taranmış gibi olur.
+        /// </summary>
+        public static BitmapSource PerspectiveCorrect(BitmapSource source, Point[] corners)
+        {
+            byte[] src = GetPixels(source, out int sw, out int sh);
+
+            static double Dist(Point a, Point b) => (a - b).Length;
+            int dw = (int)Math.Round(Math.Max(Dist(corners[0], corners[1]), Dist(corners[3], corners[2])));
+            int dh = (int)Math.Round(Math.Max(Dist(corners[0], corners[3]), Dist(corners[1], corners[2])));
+            dw = Math.Clamp(dw, 1, 20000);
+            dh = Math.Clamp(dh, 1, 20000);
+
+            double[] m = ComputeHomography(
+                new[] { new Point(0, 0), new Point(dw, 0), new Point(dw, dh), new Point(0, dh) }, corners);
+
+            var dst = new byte[dw * dh * 4];
+            int maxX = sw - 1, maxY = sh - 1;
+            Parallel.For(0, dh, y =>
+            {
+                double v = y + 0.5;
+                int row = y * dw * 4;
+                for (int x = 0; x < dw; x++)
+                {
+                    double u = x + 0.5;
+                    double z = m[6] * u + m[7] * v + 1;
+                    double sx = (m[0] * u + m[1] * v + m[2]) / z - 0.5;
+                    double sy = (m[3] * u + m[4] * v + m[5]) / z - 0.5;
+
+                    sx = Math.Clamp(sx, 0, maxX);
+                    sy = Math.Clamp(sy, 0, maxY);
+                    int x0 = (int)sx, y0 = (int)sy;
+                    int x1 = Math.Min(x0 + 1, maxX), y1 = Math.Min(y0 + 1, maxY);
+                    double fx = sx - x0, fy = sy - y0;
+
+                    int p00 = (y0 * sw + x0) * 4, p10 = (y0 * sw + x1) * 4;
+                    int p01 = (y1 * sw + x0) * 4, p11 = (y1 * sw + x1) * 4;
+                    int d = row + x * 4;
+                    for (int c = 0; c < 4; c++)
+                    {
+                        double top = src[p00 + c] + (src[p10 + c] - src[p00 + c]) * fx;
+                        double bottom = src[p01 + c] + (src[p11 + c] - src[p01 + c]) * fx;
+                        dst[d + c] = ClampByte(top + (bottom - top) * fy);
+                    }
+                }
+            });
+
+            return Create(dst, dw, dh);
+        }
+
+        /// <summary>from[i] -> to[i] eşlemesini yapan 3x3 homografi (h33 = 1); 8 elemanlı dizi döner.</summary>
+        private static double[] ComputeHomography(Point[] from, Point[] to)
+        {
+            var a = new double[8, 9];
+            for (int i = 0; i < 4; i++)
+            {
+                double x = from[i].X, y = from[i].Y, X = to[i].X, Y = to[i].Y;
+                int r = i * 2;
+                a[r, 0] = x; a[r, 1] = y; a[r, 2] = 1; a[r, 6] = -x * X; a[r, 7] = -y * X; a[r, 8] = X;
+                a[r + 1, 3] = x; a[r + 1, 4] = y; a[r + 1, 5] = 1; a[r + 1, 6] = -x * Y; a[r + 1, 7] = -y * Y; a[r + 1, 8] = Y;
+            }
+
+            // Kısmi pivotlamalı Gauss eliminasyonu
+            for (int col = 0; col < 8; col++)
+            {
+                int pivot = col;
+                for (int r = col + 1; r < 8; r++)
+                    if (Math.Abs(a[r, col]) > Math.Abs(a[pivot, col])) pivot = r;
+                if (Math.Abs(a[pivot, col]) < 1e-12)
+                    throw new InvalidOperationException("Köşeler geçerli bir dörtgen oluşturmuyor.");
+                if (pivot != col)
+                    for (int k = 0; k < 9; k++) (a[col, k], a[pivot, k]) = (a[pivot, k], a[col, k]);
+
+                for (int r = 0; r < 8; r++)
+                {
+                    if (r == col) continue;
+                    double f = a[r, col] / a[col, col];
+                    if (f == 0) continue;
+                    for (int k = col; k < 9; k++) a[r, k] -= f * a[col, k];
+                }
+            }
+
+            var h = new double[8];
+            for (int i = 0; i < 8; i++) h[i] = a[i, 8] / a[i, i];
+            return h;
+        }
+
+        /// <summary>
+        /// Basit belge algılama: küçültülmüş gri resimde Otsu eşiğiyle parlak (kağıt) bölgeyi ayırır,
+        /// en büyük bağlı bölgenin uç noktalarını köşe olarak alır. Bulamazsa null döner.
+        /// </summary>
+        public static Point[]? DetectDocument(BitmapSource source)
+        {
+            byte[] px = GetPixels(source, out int w, out int h);
+            int scale = Math.Max(1, (int)Math.Ceiling(Math.Max(w, h) / 320.0));
+            int sw = w / scale, sh = h / scale;
+            if (sw < 16 || sh < 16)
+                return null;
+
+            // Küçült + gri
+            var gray = new float[sw * sh];
+            for (int sy = 0; sy < sh; sy++)
+            {
+                for (int sx = 0; sx < sw; sx++)
+                {
+                    double sum = 0;
+                    for (int y = sy * scale; y < (sy + 1) * scale; y++)
+                    {
+                        int p = (y * w + sx * scale) * 4;
+                        for (int x = 0; x < scale; x++, p += 4)
+                            sum += 0.114 * px[p] + 0.587 * px[p + 1] + 0.299 * px[p + 2];
+                    }
+                    gray[sy * sw + sx] = (float)(sum / (scale * scale));
+                }
+            }
+            gray = BoxBlur(gray, sw, sh, 2);
+
+            // Otsu eşiği
+            var hist = new int[256];
+            foreach (float g in gray) hist[Math.Clamp((int)g, 0, 255)]++;
+            int total = gray.Length;
+            double sumAll = 0;
+            for (int i = 0; i < 256; i++) sumAll += i * (double)hist[i];
+            double sumB = 0, bestVar = -1;
+            int wB = 0, threshold = 128;
+            for (int t = 0; t < 256; t++)
+            {
+                wB += hist[t];
+                if (wB == 0) continue;
+                int wF = total - wB;
+                if (wF == 0) break;
+                sumB += t * (double)hist[t];
+                double mB = sumB / wB, mF = (sumAll - sumB) / wF;
+                double between = (double)wB * wF * (mB - mF) * (mB - mF);
+                if (between > bestVar) { bestVar = between; threshold = t; }
+            }
+
+            // En büyük parlak bağlı bölge
+            var label = new int[sw * sh];
+            int bestLabel = 0, bestSize = 0, current = 0;
+            var queue = new Queue<int>();
+            for (int i = 0; i < label.Length; i++)
+            {
+                if (label[i] != 0 || gray[i] <= threshold) continue;
+                current++;
+                int size = 0;
+                label[i] = current;
+                queue.Enqueue(i);
+                while (queue.Count > 0)
+                {
+                    int q = queue.Dequeue();
+                    size++;
+                    int qx = q % sw, qy = q / sw;
+                    if (qx > 0) Visit(q - 1);
+                    if (qx < sw - 1) Visit(q + 1);
+                    if (qy > 0) Visit(q - sw);
+                    if (qy < sh - 1) Visit(q + sw);
+                }
+                if (size > bestSize) { bestSize = size; bestLabel = current; }
+
+                void Visit(int n)
+                {
+                    if (label[n] == 0 && gray[n] > threshold)
+                    {
+                        label[n] = current;
+                        queue.Enqueue(n);
+                    }
+                }
+            }
+
+            double fraction = (double)bestSize / total;
+            if (bestLabel == 0 || fraction < 0.08 || fraction > 0.97)
+                return null;
+
+            // Uç noktalar: sol üst = min(x+y), sağ alt = max(x+y), sağ üst = max(x-y), sol alt = min(x-y)
+            Point tl = default, tr = default, br = default, bl = default;
+            double minSum = double.MaxValue, maxSum = double.MinValue, maxDiff = double.MinValue, minDiff = double.MaxValue;
+            for (int i = 0; i < label.Length; i++)
+            {
+                if (label[i] != bestLabel) continue;
+                double x = i % sw + 0.5, y = i / sw + 0.5;
+                double s = x + y, d = x - y;
+                if (s < minSum) { minSum = s; tl = new Point(x, y); }
+                if (s > maxSum) { maxSum = s; br = new Point(x, y); }
+                if (d > maxDiff) { maxDiff = d; tr = new Point(x, y); }
+                if (d < minDiff) { minDiff = d; bl = new Point(x, y); }
+            }
+
+            Point[] corners = new[] { tl, tr, br, bl }
+                .Select(p => new Point(Math.Clamp(p.X * scale, 0, w), Math.Clamp(p.Y * scale, 0, h)))
+                .ToArray();
+            return IsConvexQuad(corners) ? corners : null;
         }
 
         #endregion

@@ -3,9 +3,11 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Path = System.IO.Path;
@@ -16,16 +18,25 @@ namespace NebulaSimplePhotoEditor
     {
         private const double ShadowMargin = 24;
         private const double CornerRadius = 10;
-        private const double MinContentWidth = 560;
-        private const double MinContentHeight = 420;
+        // Pencere modunda sahnenin (resim alanı) en küçük boyutu; alt şeritteki panellerin sığması için
+        private const double MinContentWidth = 440;
+        private const double MinContentHeight = 300;
+        // Resim yokken (SELECT IMAGE + ekran alıntısı butonları) sahne boyutu
+        private const double EmptyStageWidth = 620;
+        private const double EmptyStageHeight = 440;
+        // Resmin etrafındaki araç şeritlerinin boyutları
+        private const double SideBarWidth = 64;
+        private const double TopBarHeight = 54;
+        private const double BottomBarHeight = 56;
         private const int MaxHistory = 30;
 
-        private enum EditMode { None, Crop, Resize }
+        private enum EditMode { None, Crop, Resize, Perspective, Markup }
 
         // Görüntü durumu
         private BitmapSource? current;
         private BitmapSource? savedVersion;
         private string? currentPath;
+        private string? untitledName;      // kaydedilmemiş ekran alıntısı / panodan yapıştırılan resmin adı
         private readonly List<BitmapSource> undoHistory = new();
         private readonly List<BitmapSource> redoHistory = new();
 
@@ -37,7 +48,6 @@ namespace NebulaSimplePhotoEditor
         private double zoom = 1;
         private bool isMaximized;
         private Rect restoreBounds;
-        private double restoreZoom;
         private bool isBusy;
         private EditMode mode = EditMode.None;
 
@@ -50,18 +60,42 @@ namespace NebulaSimplePhotoEditor
         private Rect dragStartRect;
         private readonly Dictionary<string, Rectangle> cropHandles = new();
 
+        // Perspektif düzeltme durumu (resim piksel koordinatlarında; TL, TR, BR, BL)
+        private readonly Point[] quadPx = new Point[4];
+        private readonly Ellipse[] quadHandles = new Ellipse[4];
+        private int quadDragIndex = -1;
+
         // Yeniden boyutlandırma durumu
         private bool lockResizeRatio = true;
         private bool syncingResizeText;
 
+        // Görünüm ayarları
+        private readonly AppSettings settings = AppSettings.Load();
+        private double frameAlpha = 1;
+        private bool syncingSettingsUi;
+        private DateTime settingsClosedAt;
+
+        // Sistem tepsisi
+        private TrayIcon? tray;
+        private bool exitRequested;
+
         private bool HasImage => current != null;
+        private string DisplayName => currentPath != null ? Path.GetFileName(currentPath) : untitledName ?? "";
         private bool IsDirty => current != null && !ReferenceEquals(current, savedVersion);
         private BitmapSource? Displayed => imageControl.Source as BitmapSource;
 
         public MainWindow()
         {
             InitializeComponent();
+            syncingMarkUi = false;
+            topRow.Height = new GridLength(TopBarHeight);
+            bottomRow.Height = new GridLength(BottomBarHeight);
+            leftColumn.Width = new GridLength(SideBarWidth);
+            rightColumn.Width = new GridLength(SideBarWidth);
             CreateCropHandles();
+            CreateQuadHandles();
+            InitializeAppearance();
+            InitializeTrayAndShortcuts();
             ShowPlaceholder();
 
             Loaded += (_, _) =>
@@ -76,12 +110,15 @@ namespace NebulaSimplePhotoEditor
 
         private void ShowPlaceholder()
         {
-            var placeholder = new BitmapImage(new Uri("pack://application:,,,/NebulaSimplePhotoEditor;component/Resources/no_image.png"));
-            placeholder.Freeze();
-            imageControl.Source = placeholder;
+            imageControl.Source = null;
             current = null;
             savedVersion = null;
-            FitWindowToImage(keepCenter: false);
+            if (!isMaximized)
+            {
+                Rect workArea = SystemParameters.WorkArea;
+                SizeWindow(EmptyStageWidth, EmptyStageHeight,
+                    new Point(workArea.Left + workArea.Width / 2, workArea.Top + workArea.Height / 2));
+            }
             UpdateUi();
         }
 
@@ -96,6 +133,7 @@ namespace NebulaSimplePhotoEditor
                 current = bitmap;
                 savedVersion = bitmap;
                 currentPath = path;
+                untitledName = null;
                 imageControl.Source = bitmap;
                 if (rebuildList)
                     BuildFileList(path);
@@ -142,7 +180,7 @@ namespace NebulaSimplePhotoEditor
             if (current == null)
                 return false;
 
-            string name = currentPath != null ? Path.GetFileNameWithoutExtension(currentPath) + "_duzenlenmis" : "resim";
+            string name = currentPath != null ? Path.GetFileNameWithoutExtension(currentPath) + "_duzenlenmis" : untitledName ?? "resim";
             string ext = currentPath != null ? Path.GetExtension(currentPath).ToLowerInvariant() : ".png";
             var dialog = new SaveFileDialog
             {
@@ -156,8 +194,9 @@ namespace NebulaSimplePhotoEditor
                     _ => 1
                 }
             };
-            if (currentPath != null)
-                dialog.InitialDirectory = Path.GetDirectoryName(currentPath);
+            dialog.InitialDirectory = currentPath != null
+                ? Path.GetDirectoryName(currentPath)
+                : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
 
             if (dialog.ShowDialog(this) != true)
                 return false;
@@ -167,6 +206,7 @@ namespace NebulaSimplePhotoEditor
                 ImageProcessor.Save(current, dialog.FileName);
                 savedVersion = current;
                 currentPath = dialog.FileName;
+                untitledName = null;
                 BuildFileList(dialog.FileName);
                 UpdateUi();
                 return true;
@@ -261,7 +301,7 @@ namespace NebulaSimplePhotoEditor
             isBusy = true;
             busyText.Text = message;
             busyOverlay.Visibility = Visibility.Visible;
-            chromeLayer.IsEnabled = false;
+            layoutGrid.IsEnabled = false;
             try
             {
                 BitmapSource result = await Task.Run(() => operation(source));
@@ -275,128 +315,521 @@ namespace NebulaSimplePhotoEditor
             {
                 isBusy = false;
                 busyOverlay.Visibility = Visibility.Collapsed;
-                chromeLayer.IsEnabled = true;
+                layoutGrid.IsEnabled = true;
                 UpdateUi();
             }
         }
 
         #endregion
 
-        #region Pencere boyutu ve yakınlaştırma
+        #region Pencere boyutu, yakınlaştırma ve kaydırma
 
-        private void FitWindowToImage(bool keepCenter)
+        // Pencere modunda sahne (resim alanı) her zaman resmin en-boy oranındadır ve zoom ile
+        // birlikte büyür / küçülür. Sınırlar: görünen pencere en çok ekran genişliğinin %80'i ve
+        // çalışma alanı yüksekliği; en az MinContent. Sınıra ulaşınca yakınlaştırma pencere içinde sürer.
+        //
+        // Titreme olmaması için pencere boyutu kare kare canlandırılmaz: katmanlı (şeffaf) pencerede
+        // her konum/boyut değişikliği bir kare eski içerikle görünür. Bu yüzden pencereyi değiştiren
+        // zoom adımları tek seferde ve tek SetWindowPos çağrısıyla uygulanır; yumuşak animasyon yalnızca
+        // pencere boyutu değişmeyen (sınırdaki ya da tam ekran) yakınlaştırmada kullanılır.
+        private const double MaxWindowWidthRatio = 0.8;
+        private const double MaxZoomLevel = 32;            // %3200
+        private const double WheelNotch = 120;
+        private const double ZoomPerNotch = 1.15;          // bir tekerlek çentiği = %15
+        private const double ZoomStepKeyboard = 1.25;
+
+        private Point viewOffset;          // resmin sol üst köşesinin sahnedeki konumu
+        private double targetZoom = 1;
+        private Point zoomAnchor;          // masaüstü koordinatı (DIP): bu nokta yakınlaştırırken yerinde kalır
+        private bool zoomAnimating;
+        private bool isPanning;
+        private Point panStart;
+        private Point panStartOffset;
+
+        /// <summary>Gölge kenar boşluğu (buzlu camda ve tam ekranda 0).</summary>
+        private double Inset => rootGrid.Margin.Left;
+
+        private Size StageSize
         {
-            BitmapSource? bmp = Displayed;
-            if (bmp == null)
-                return;
-
-            Rect workArea = SystemParameters.WorkArea;
-            if (isMaximized)
+            get
             {
-                zoom = Math.Min(1, MaxZoom());
-                ApplyZoom();
-                return;
+                Rect workArea = SystemParameters.WorkArea;
+                double w = isMaximized ? workArea.Width : Width - 2 * Inset;
+                double h = isMaximized ? workArea.Height : Height - 2 * Inset;
+                return new Size(Math.Max(1, w - 2 * SideBarWidth), Math.Max(1, h - TopBarHeight - BottomBarHeight));
             }
-
-            zoom = Math.Min(1, Math.Min(
-                (workArea.Width * 0.85 - 2 * ShadowMargin) / bmp.PixelWidth,
-                (workArea.Height * 0.85 - 2 * ShadowMargin) / bmp.PixelHeight));
-            zoom = Math.Max(zoom, MinZoom());
-
-            Point center = keepCenter
-                ? new Point(Left + Width / 2, Top + Height / 2)
-                : new Point(workArea.Left + workArea.Width / 2, workArea.Top + workArea.Height / 2);
-            ApplyZoom(center);
         }
 
-        private double MinZoom()
+        /// <summary>Sahnenin sol üst köşesi, masaüstü koordinatında (DIP).</summary>
+        private Point StageOrigin => new(Left + Inset + SideBarWidth, Top + Inset + TopBarHeight);
+
+        /// <summary>Pencere modunda sahnenin ulaşabileceği en büyük boyut.</summary>
+        private static Size MaxStageSize
+        {
+            get
+            {
+                Rect workArea = SystemParameters.WorkArea;
+                double maxVisibleW = Math.Min(workArea.Width, SystemParameters.PrimaryScreenWidth * MaxWindowWidthRatio);
+                return new Size(maxVisibleW - 2 * SideBarWidth, workArea.Height - TopBarHeight - BottomBarHeight);
+            }
+        }
+
+        /// <summary>Pencere modunda sahnenin resme göre ölçek aralığı (en-boy oranı korunur).</summary>
+        private (double Min, double Max) WindowScaleRange(BitmapSource bmp)
+        {
+            Size max = MaxStageSize;
+            double sMax = Math.Min(max.Width / bmp.PixelWidth, max.Height / bmp.PixelHeight);
+            double sMin = Math.Min(sMax, Math.Max(MinContentWidth / bmp.PixelWidth, MinContentHeight / bmp.PixelHeight));
+            return (sMin, sMax);
+        }
+
+        /// <summary>Verilen zoom için pencere modundaki sahne boyutu (resmin en-boy oranında).</summary>
+        private Size WindowStageFor(double z)
         {
             BitmapSource? bmp = Displayed;
             if (bmp == null)
-                return 0.01;
-            return Math.Min(1, 48.0 / Math.Min(bmp.PixelWidth, bmp.PixelHeight));
+                return new Size(EmptyStageWidth, EmptyStageHeight);
+            var (sMin, sMax) = WindowScaleRange(bmp);
+            double s = Math.Clamp(z, sMin, sMax);
+            return new Size(Math.Round(bmp.PixelWidth * s), Math.Round(bmp.PixelHeight * s));
         }
 
-        private double MaxZoom()
+        /// <summary>Resmin tamamen göründüğü zoom (pencere modunda %100'ü geçmez).</summary>
+        private double FitZoom()
         {
             BitmapSource? bmp = Displayed;
             if (bmp == null)
                 return 1;
-            Rect workArea = SystemParameters.WorkArea;
-            double availableW = isMaximized ? workArea.Width : workArea.Width - 2 * ShadowMargin;
-            double availableH = isMaximized ? workArea.Height : workArea.Height - 2 * ShadowMargin;
-            return Math.Min(availableW / bmp.PixelWidth, availableH / bmp.PixelHeight);
+            if (isMaximized)
+            {
+                Size s = StageSize;
+                return Math.Min(s.Width / bmp.PixelWidth, s.Height / bmp.PixelHeight);
+            }
+            return Math.Min(1, WindowScaleRange(bmp).Max);
         }
 
-        /// <summary>Resmi geçerli zoom değerinde gösterir ve pencereyi verilen merkeze göre boyutlandırır.</summary>
-        private void ApplyZoom(Point? center = null)
+        private double MinZoom() => Math.Min(FitZoom(), 1) * 0.25;
+
+        private Point WindowCenter => new(Left + Width / 2, Top + Height / 2);
+
+        /// <summary>Resmi tamamen gösterir ve pencereyi ona göre boyutlandırır.</summary>
+        private void FitWindowToImage(bool keepCenter, Point? center = null)
+        {
+            if (Displayed == null)
+                return;
+            StopZoomAnimation();
+            zoom = targetZoom = FitZoom();
+            if (!isMaximized)
+            {
+                Rect workArea = SystemParameters.WorkArea;
+                Point c = center ?? (keepCenter
+                    ? WindowCenter
+                    : new Point(workArea.Left + workArea.Width / 2, workArea.Top + workArea.Height / 2));
+                Size stageSize = WindowStageFor(zoom);
+                SizeWindow(stageSize.Width, stageSize.Height, c);
+            }
+            viewOffset = default;
+            ApplyView();
+        }
+
+        /// <summary>Pencereyi, sahne verilen boyutta ve pencere verilen merkezde olacak şekilde yerleştirir.</summary>
+        private void SizeWindow(double stageWidth, double stageHeight, Point center)
+        {
+            double w = stageWidth + 2 * SideBarWidth + 2 * Inset;
+            double h = stageHeight + TopBarHeight + BottomBarHeight + 2 * Inset;
+            SetWindowBounds(center.X - w / 2, center.Y - h / 2, w, h);
+        }
+
+        /// <summary>Pencereyi, sahnenin sol üst köşesi verilen masaüstü noktasında olacak şekilde yerleştirir.</summary>
+        private void PlaceStage(Point stageOrigin, Size stageSize)
+        {
+            double w = stageSize.Width + 2 * SideBarWidth + 2 * Inset;
+            double h = stageSize.Height + TopBarHeight + BottomBarHeight + 2 * Inset;
+            SetWindowBounds(stageOrigin.X - Inset - SideBarWidth, stageOrigin.Y - Inset - TopBarHeight, w, h);
+        }
+
+        /// <summary>
+        /// Konum ve boyutu çalışma alanına sığdırıp tek SetWindowPos çağrısıyla uygular
+        /// (ayrı ayrı Left/Top/Width/Height atamak ara durumları ekrana yansıtıp titretir).
+        /// </summary>
+        private void SetWindowBounds(double left, double top, double w, double h)
+        {
+            Rect workArea = SystemParameters.WorkArea;
+            double inset = Inset;
+            w = Math.Round(w);
+            h = Math.Round(h);
+            left = Math.Round(Math.Max(workArea.Left - inset, Math.Min(left, workArea.Right - w + inset)));
+            top = Math.Round(Math.Max(workArea.Top - inset, Math.Min(top, workArea.Bottom - h + inset)));
+            if (Math.Abs(Left - left) < 0.5 && Math.Abs(Top - top) < 0.5 && Math.Abs(Width - w) < 0.5 && Math.Abs(Height - h) < 0.5)
+                return;
+
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero && PresentationSource.FromVisual(this)?.CompositionTarget is { } target)
+            {
+                Matrix m = target.TransformToDevice;
+                NativeMethods.SetWindowPos(hwnd, IntPtr.Zero,
+                    (int)Math.Round(left * m.M11), (int)Math.Round(top * m.M22),
+                    (int)Math.Round(w * m.M11), (int)Math.Round(h * m.M22),
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            }
+            // WPF özelliklerini de eşitle (pencere zaten bu konumda olduğu için görsel değişiklik olmaz)
+            Left = left;
+            Top = top;
+            Width = w;
+            Height = h;
+        }
+
+        /// <summary>Geçerli zoom ve kaydırmayı resme uygular.</summary>
+        private void ApplyView()
         {
             BitmapSource? bmp = Displayed;
             if (bmp == null)
                 return;
 
-            imageControl.Width = Math.Max(1, bmp.PixelWidth * zoom);
-            imageControl.Height = Math.Max(1, bmp.PixelHeight * zoom);
+            double w = Math.Max(1, bmp.PixelWidth * zoom), h = Math.Max(1, bmp.PixelHeight * zoom);
+            imageControl.Width = w;
+            imageControl.Height = h;
+            viewOffset = ClampOffset(viewOffset, w, h);
+            imageTranslate.X = Math.Round(viewOffset.X);
+            imageTranslate.Y = Math.Round(viewOffset.Y);
+
+            // Büyük yakınlaştırmada pikseller bulanık değil, keskin kareler olarak görünsün
+            RenderOptions.SetBitmapScalingMode(imageControl,
+                zoom >= 3 ? BitmapScalingMode.NearestNeighbor : BitmapScalingMode.HighQuality);
+
+            stage.Cursor = CanPan && mode == EditMode.None ? (isPanning ? Cursors.SizeAll : Cursors.Hand) : null;
             UpdateInfo();
-
-            if (isMaximized)
-                return;
-
-            Point c = center ?? new Point(Left + Width / 2, Top + Height / 2);
-            Rect workArea = SystemParameters.WorkArea;
-            double w = Math.Max(MinContentWidth, imageControl.Width) + 2 * ShadowMargin;
-            double h = Math.Max(MinContentHeight, imageControl.Height) + 2 * ShadowMargin;
-
-            Width = w;
-            Height = h;
-            // Pencereyi çalışma alanında tut (gölge kenar boşluğu dışarı taşabilir)
-            Left = Math.Max(workArea.Left - ShadowMargin, Math.Min(c.X - w / 2, workArea.Right - w + ShadowMargin));
-            Top = Math.Max(workArea.Top - ShadowMargin, Math.Min(c.Y - h / 2, workArea.Bottom - h + ShadowMargin));
         }
 
-        private void ZoomBy(double factor)
+        /// <summary>Sahneden küçük eksende resmi ortalar, büyük eksende kenar boşluğu bırakmaz.</summary>
+        private Point ClampOffset(Point offset, double imageW, double imageH)
+        {
+            Size s = StageSize;
+            double x = imageW <= s.Width + 0.5 ? (s.Width - imageW) / 2 : Math.Clamp(offset.X, s.Width - imageW, 0);
+            double y = imageH <= s.Height + 0.5 ? (s.Height - imageH) / 2 : Math.Clamp(offset.Y, s.Height - imageH, 0);
+            return new Point(x, y);
+        }
+
+        private bool CanPan
+        {
+            get
+            {
+                BitmapSource? bmp = Displayed;
+                if (bmp == null) return false;
+                Size s = StageSize;
+                return bmp.PixelWidth * zoom > s.Width + 1 || bmp.PixelHeight * zoom > s.Height + 1;
+            }
+        }
+
+        /// <summary>
+        /// Zoom'u değiştirir. Pencere modunda pencere (sınırlar içinde) resimle birlikte büyür/küçülür ve
+        /// imlecin (<paramref name="anchor"/>, masaüstü DIP) altındaki resim noktası yerinde kalacak şekilde konumlanır.
+        /// </summary>
+        private void SetZoomAt(double newZoom, Point anchor)
+        {
+            BitmapSource? bmp = Displayed;
+            if (bmp == null || newZoom <= 0)
+                return;
+
+            Point origin = StageOrigin;
+            var imagePoint = new Point((anchor.X - origin.X - viewOffset.X) / zoom,
+                                       (anchor.Y - origin.Y - viewOffset.Y) / zoom);
+            zoom = newZoom;
+
+            if (!isMaximized)
+            {
+                Size stageSize = WindowStageFor(zoom);
+                Size currentStage = StageSize;
+                if (Math.Abs(stageSize.Width - currentStage.Width) >= 1 || Math.Abs(stageSize.Height - currentStage.Height) >= 1)
+                {
+                    double imgW = bmp.PixelWidth * zoom, imgH = bmp.PixelHeight * zoom;
+                    // Resim sahneye sığıyorsa ortalanır; sahne başlangıcı, imleç altındaki nokta yerinde kalacak yer
+                    double ox = imgW <= stageSize.Width
+                        ? anchor.X - imagePoint.X * zoom - (stageSize.Width - imgW) / 2
+                        : anchor.X - stageSize.Width / 2;
+                    double oy = imgH <= stageSize.Height
+                        ? anchor.Y - imagePoint.Y * zoom - (stageSize.Height - imgH) / 2
+                        : anchor.Y - stageSize.Height / 2;
+                    PlaceStage(new Point(ox, oy), stageSize);
+                }
+            }
+
+            origin = StageOrigin;
+            viewOffset = new Point(anchor.X - origin.X - imagePoint.X * zoom,
+                                   anchor.Y - origin.Y - imagePoint.Y * zoom);
+            ApplyView();
+        }
+
+        /// <summary>Zoom'u bir çarpanla değiştirir (art arda gelen tekerlek olayları birikir).</summary>
+        private void ZoomBy(double factor, Point? anchor = null)
         {
             if (Displayed == null)
                 return;
-            zoom = Math.Clamp(zoom * factor, MinZoom(), MaxZoom());
-            ApplyZoom();
+            Size s = StageSize;
+            Point a = anchor ?? new Point(StageOrigin.X + s.Width / 2, StageOrigin.Y + s.Height / 2);
+            double baseZoom = zoomAnimating ? targetZoom : zoom;
+            double target = Math.Clamp(baseZoom * factor, MinZoom(), MaxZoomLevel);
+
+            // Sığdırma seviyesinden geçerken oraya "yapış"
+            double fit = FitZoom();
+            if ((baseZoom - fit) * (target - fit) < 0)
+                target = fit;
+
+            // Pencere boyutunu değiştiren adım: tek seferde uygula (kare kare pencere boyutlamak titretir)
+            if (!isMaximized && WindowStageFor(zoom) != WindowStageFor(target))
+            {
+                StopZoomAnimation();
+                targetZoom = target;
+                SetZoomAt(target, a);
+                return;
+            }
+
+            // Pencere boyutu sabit: içerikte yumuşak geçiş
+            zoomAnchor = a;
+            targetZoom = target;
+            if (!zoomAnimating)
+            {
+                zoomAnimating = true;
+                CompositionTarget.Rendering += ZoomAnimation_Rendering;
+            }
+        }
+
+        private void ZoomTo(double level) => ZoomBy(level / (zoomAnimating ? targetZoom : zoom));
+
+        private void ZoomAnimation_Rendering(object? sender, EventArgs e)
+        {
+            // Logaritmik uzayda yaklaş: her karede kalan farkın %35'i
+            double remaining = Math.Log(targetZoom / zoom);
+            if (Math.Abs(remaining) < 0.002)
+            {
+                SetZoomAt(targetZoom, zoomAnchor);
+                StopZoomAnimation();
+                return;
+            }
+            SetZoomAt(zoom * Math.Exp(remaining * 0.35), zoomAnchor);
+        }
+
+        private void StopZoomAnimation()
+        {
+            if (!zoomAnimating)
+                return;
+            zoomAnimating = false;
+            CompositionTarget.Rendering -= ZoomAnimation_Rendering;
+        }
+
+        private void Stage_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (Displayed != null)
+                ApplyView();
+        }
+
+        private void Stage_MouseDown(object sender, MouseButtonEventArgs e)
+        {
+            // Sol tuş: düzenleme modu yokken kaydır. Orta tuş: her modda kaydır.
+            bool left = e.ChangedButton == MouseButton.Left && e.ClickCount == 1 && mode == EditMode.None;
+            bool middle = e.ChangedButton == MouseButton.Middle;
+            if (isBusy || !CanPan || !(left || middle))
+                return;
+
+            StopZoomAnimation();
+            isPanning = true;
+            panStart = e.GetPosition(stage);
+            panStartOffset = viewOffset;
+            stage.CaptureMouse();
+            stage.Cursor = Cursors.SizeAll;
+            e.Handled = true;
+        }
+
+        private void Stage_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (!isPanning)
+                return;
+            Point p = e.GetPosition(stage);
+            viewOffset = new Point(panStartOffset.X + p.X - panStart.X, panStartOffset.Y + p.Y - panStart.Y);
+            ApplyView();
+        }
+
+        private void Stage_MouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!isPanning)
+                return;
+            isPanning = false;
+            stage.ReleaseMouseCapture();
+            ApplyView();
+            e.Handled = true;
         }
 
         private void ToggleMaximize()
         {
+            StopZoomAnimation();
             Rect workArea = SystemParameters.WorkArea;
             if (!isMaximized)
             {
                 restoreBounds = new Rect(Left, Top, Width, Height);
-                restoreZoom = zoom;
                 isMaximized = true;
-                rootGrid.Margin = new Thickness(0);
-                shadowBorder.Visibility = Visibility.Collapsed;
-                Left = workArea.Left;
-                Top = workArea.Top;
-                Width = workArea.Width;
-                Height = workArea.Height;
-                zoom = MaxZoom();
-                ApplyZoom();
-                btnMaximize.Content = "\uE923";
-                btnMaximize.ToolTip = "Önceki boyut (F11)";
+                ApplyAppearance(resizeWindow: false);   // tam ekran: opak, gölgesiz, köşesiz
+                SetWindowBounds(workArea.Left, workArea.Top, workArea.Width, workArea.Height);
+                btnMaximize.Content = "";
+                btnMaximize.ToolTip = "Önceki boyut (F11 · çerçeveye çift tıklayın)";
+                zoom = targetZoom = FitZoom();
+                viewOffset = default;
+                ApplyView();
             }
             else
             {
                 isMaximized = false;
-                rootGrid.Margin = new Thickness(ShadowMargin);
-                shadowBorder.Visibility = Visibility.Visible;
-                zoom = Math.Clamp(restoreZoom, MinZoom(), MaxZoom());
-                ApplyZoom(new Point(restoreBounds.Left + restoreBounds.Width / 2, restoreBounds.Top + restoreBounds.Height / 2));
-                btnMaximize.Content = "\uE922";
-                btnMaximize.ToolTip = "Ekranı kapla (F11)";
+                ApplyAppearance(resizeWindow: false);   // pencere: seçilen çerçeve (ör. buzlu cam)
+                btnMaximize.Content = "";
+                btnMaximize.ToolTip = "Ekranı kapla (F11 · çerçeveye çift tıklayın)";
+                Point center = new(restoreBounds.Left + restoreBounds.Width / 2, restoreBounds.Top + restoreBounds.Height / 2);
+                if (Displayed != null)
+                    FitWindowToImage(keepCenter: true, center);
+                else
+                    SizeWindow(EmptyStageWidth, EmptyStageHeight, center);
             }
         }
 
-        private void ContentBorder_SizeChanged(object sender, SizeChangedEventArgs e)
+        private void ContentBorder_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateContentClip();
+
+        private void UpdateContentClip()
         {
-            double radius = isMaximized ? 0 : CornerRadius;
-            contentBorder.Clip = new RectangleGeometry(new Rect(e.NewSize), radius, radius);
+            double radius = Inset > 0 ? CornerRadius : 0;
+            contentBorder.Clip = new RectangleGeometry(new Rect(contentBorder.RenderSize), radius, radius);
+        }
+
+        #endregion
+
+        #region Görünüm: tema ve çerçeve
+
+        private void InitializeAppearance()
+        {
+            // Ayar paneli, dişli butonunun sağ kenarına hizalı açılır
+            settingsPopup.CustomPopupPlacementCallback = (popupSize, targetSize, _) => new[]
+            {
+                new CustomPopupPlacement(new Point(targetSize.Width - popupSize.Width + 8, targetSize.Height),
+                    PopupPrimaryAxis.Horizontal)
+            };
+            settingsPopup.Closed += (_, _) => settingsClosedAt = DateTime.UtcNow;
+
+            SourceInitialized += (_, _) =>
+            {
+                // Windows açık/koyu ayarı ya da vurgu rengi değişince (Sistem modunda) temayı hemen güncelle
+                HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WndProc);
+                // Buzlu cam bulanıklığı pencere tanıtıcısı oluşunca etkinleştirilebilir
+                ApplyAppearance(resizeWindow: false);
+            };
+
+            ApplyAppearance(resizeWindow: false);
+            SyncSettingsUi();
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            const int WM_SETTINGCHANGE = 0x001A;
+            const int WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320;
+            if ((msg == WM_SETTINGCHANGE || msg == WM_DWMCOLORIZATIONCOLORCHANGED) && settings.Theme == ThemeMode.System)
+                Dispatcher.BeginInvoke(() => ApplyAppearance(resizeWindow: false));
+            return IntPtr.Zero;
+        }
+
+        /// <summary>
+        /// Temayı ve çerçeveyi uygular. Pencere modunda buzlu cam için gölge kenar boşluğu kaldırılır
+        /// (bulanıklık tüm pencere dikdörtgenine uygulanır); tam ekranda çerçeve her zaman opaktır.
+        /// </summary>
+        private void ApplyAppearance(bool resizeWindow = true)
+        {
+            FrameMode effective = ThemeManager.EffectiveFrame(settings, isMaximized);
+            bool glass = effective == FrameMode.Glass;
+
+            Size stageBefore = StageSize;
+            Point center = WindowCenter;
+            double inset = isMaximized || glass ? 0 : ShadowMargin;
+            bool insetChanged = Math.Abs(inset - Inset) > 0.1;
+            rootGrid.Margin = new Thickness(inset);
+            shadowBorder.CornerRadius = new CornerRadius(inset > 0 ? CornerRadius : 0);
+            shadowBorder.BorderThickness = new Thickness(glass ? 1 : 0);
+            UpdateContentClip();
+
+            frameAlpha = ThemeManager.Apply(settings, isMaximized);
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+                WindowEffects.SetBlurBehind(hwnd, glass);
+            UpdateFrameShadow();
+
+            // Kenar boşluğu değiştiyse sahne boyutu aynı kalsın
+            if (resizeWindow && insetChanged && !isMaximized)
+                SizeWindow(stageBefore.Width, stageBefore.Height, center);
+        }
+
+        /// <summary>
+        /// Opak çerçevede yumuşak gölge; şeffaf çerçevede gölge saydamlıkla birlikte azalır
+        /// (yoksa gölge çerçevenin içinden görünüp şeffaflığı bozar). Buzlu camda ve tam ekranda gölge yok.
+        /// </summary>
+        private void UpdateFrameShadow()
+        {
+            double opacity = 0.6 * frameAlpha * frameAlpha;
+            shadowBorder.Effect = Inset <= 0 || opacity < 0.05
+                ? null
+                : new DropShadowEffect { BlurRadius = 28, ShadowDepth = 6, Direction = 270, Opacity = opacity, Color = Colors.Black };
+        }
+
+        private void SyncSettingsUi()
+        {
+            syncingSettingsUi = true;
+            (settings.Theme switch { ThemeMode.Light => themeLight, ThemeMode.Dark => themeDark, _ => themeSystem })
+                .IsChecked = true;
+            (settings.Frame switch
+            {
+                FrameMode.Transparent => frameTransparent,
+                FrameMode.Solid => frameSolid,
+                FrameMode.Black => frameBlack,
+                _ => frameGlass
+            }).IsChecked = true;
+            opacitySlider.Value = settings.Transparency;
+            opacitySlider.IsEnabled = settings.Frame is FrameMode.Glass or FrameMode.Transparent;
+            opacityValue.Text = $"%{settings.Transparency}";
+            syncingSettingsUi = false;
+        }
+
+        private void SettingsChanged()
+        {
+            ApplyAppearance();
+            SyncSettingsUi();
+            settings.Save();
+        }
+
+        private void Settings_Click(object sender, RoutedEventArgs e)
+        {
+            // Açıkken butona basmak paneli kapatır (StaysOpen=False zaten kapattıysa yeniden açma)
+            if ((DateTime.UtcNow - settingsClosedAt).TotalMilliseconds < 250)
+                return;
+            settingsPopup.IsOpen = !settingsPopup.IsOpen;
+        }
+
+        private void Theme_Checked(object sender, RoutedEventArgs e)
+        {
+            if (syncingSettingsUi || sender is not RadioButton { Tag: string tag } ||
+                !Enum.TryParse(tag, out ThemeMode theme))
+                return;
+            settings.Theme = theme;
+            SettingsChanged();
+        }
+
+        private void Frame_Checked(object sender, RoutedEventArgs e)
+        {
+            if (syncingSettingsUi || sender is not RadioButton { Tag: string tag } ||
+                !Enum.TryParse(tag, out FrameMode frame))
+                return;
+            settings.Frame = frame;
+            SettingsChanged();
+        }
+
+        private void OpacitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (syncingSettingsUi)
+                return;
+            settings.Transparency = (int)Math.Round(e.NewValue / 5) * 5;
+            SettingsChanged();
         }
 
         #endregion
@@ -414,17 +847,26 @@ namespace NebulaSimplePhotoEditor
             btnFlip.IsEnabled = has;
             btnCrop.IsEnabled = has;
             btnResize.IsEnabled = has;
+            btnPerspective.IsEnabled = has;
             btnEnhance.IsEnabled = has;
+            btnMarkup.IsEnabled = has;
+            btnMarkup.Tag = mode == EditMode.Markup ? "active" : null;
+            markupPanel.Visibility = mode == EditMode.Markup ? Visibility.Visible : Visibility.Collapsed;
+            markupCanvas.Visibility = mode == EditMode.Markup ? Visibility.Visible : Visibility.Collapsed;
             btnFit.IsEnabled = has;
 
             btnCrop.Tag = mode == EditMode.Crop ? "active" : null;
             btnResize.Tag = mode == EditMode.Resize ? "active" : null;
+            btnPerspective.Tag = mode == EditMode.Perspective ? "active" : null;
+            perspectivePanel.Visibility = mode == EditMode.Perspective ? Visibility.Visible : Visibility.Collapsed;
+            perspectiveCanvas.Visibility = mode == EditMode.Perspective ? Visibility.Visible : Visibility.Collapsed;
+            placeholder.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
             cropPanel.Visibility = mode == EditMode.Crop ? Visibility.Visible : Visibility.Collapsed;
             resizePanel.Visibility = mode == EditMode.Resize ? Visibility.Visible : Visibility.Collapsed;
             cropCanvas.Visibility = mode == EditMode.Crop ? Visibility.Visible : Visibility.Collapsed;
             infoPill.Visibility = mode == EditMode.None ? Visibility.Visible : Visibility.Collapsed;
 
-            string fileName = currentPath != null ? Path.GetFileName(currentPath) : "";
+            string fileName = DisplayName;
             Title = has ? $"{(IsDirty ? "• " : "")}{fileName} - Nebula" : "Nebula Simple Photo Editor";
             UpdateInfo();
         }
@@ -433,21 +875,12 @@ namespace NebulaSimplePhotoEditor
         {
             if (current == null)
             {
-                infoText.Text = "Resim açmak için çift tıklayın, Ctrl+O'ya basın ya da dosyayı sürükleyip bırakın";
+                infoText.Text = "Resim yok";
                 return;
             }
-            string fileName = currentPath != null ? Path.GetFileName(currentPath) : "";
+            string fileName = DisplayName;
             string position = imageFiles.Count > 1 && currentIndex >= 0 ? $"   ·   {currentIndex + 1}/{imageFiles.Count}" : "";
             infoText.Text = $"{(IsDirty ? "• " : "")}{fileName}   ·   {current.PixelWidth} × {current.PixelHeight}   ·   %{zoom * 100:0}{position}";
-        }
-
-        private void ShowChrome(bool show)
-        {
-            if (!show && (mode != EditMode.None || isBusy || !HasImage))
-                return;
-            chromeLayer.IsHitTestVisible = show;
-            chromeLayer.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(show ? 1 : 0, TimeSpan.FromMilliseconds(show ? 150 : 300)));
         }
 
         private void EnterMode(EditMode newMode)
@@ -480,8 +913,15 @@ namespace NebulaSimplePhotoEditor
                 txtWidth.Focus();
                 txtWidth.SelectAll();
             }
+            else if (newMode == EditMode.Perspective)
+            {
+                SetQuad(ImageProcessor.DetectDocument(current) ?? DefaultQuad());
+            }
+            else if (newMode == EditMode.Markup)
+            {
+                BeginMarkup();
+            }
 
-            ShowChrome(true);
             UpdateUi();
         }
 
@@ -491,8 +931,12 @@ namespace NebulaSimplePhotoEditor
                 return;
             mode = EditMode.None;
             dragHandle = null;
+            quadDragIndex = -1;
             if (cropCanvas.IsMouseCaptured)
                 cropCanvas.ReleaseMouseCapture();
+            if (perspectiveCanvas.IsMouseCaptured)
+                perspectiveCanvas.ReleaseMouseCapture();
+            EndMarkup();
             Keyboard.ClearFocus();
             UpdateUi();
         }
@@ -535,7 +979,12 @@ namespace NebulaSimplePhotoEditor
             ? 1
             : imageControl.ActualWidth / current.PixelWidth;
 
-        private void ImageControl_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateCropVisuals();
+        private void ImageControl_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            UpdateCropVisuals();
+            UpdateQuadVisuals();
+            UpdateInkScale();
+        }
 
         private void UpdateCropVisuals()
         {
@@ -773,6 +1222,163 @@ namespace NebulaSimplePhotoEditor
 
         #endregion
 
+        #region Perspektif düzeltme
+
+        private void CreateQuadHandles()
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var handle = new Ellipse
+                {
+                    Width = 20,
+                    Height = 20,
+                    Fill = new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)),
+                    Stroke = Brushes.White,
+                    StrokeThickness = 2,
+                    Cursor = Cursors.SizeAll,
+                    Tag = i,
+                    ToolTip = new[] { "Sol üst", "Sağ üst", "Sağ alt", "Sol alt" }[i]
+                };
+                quadHandles[i] = handle;
+                perspectiveCanvas.Children.Add(handle);
+            }
+        }
+
+        private Point[] DefaultQuad()
+        {
+            double W = current?.PixelWidth ?? 1, H = current?.PixelHeight ?? 1;
+            double mx = W * 0.08, my = H * 0.08;
+            return new[] { new Point(mx, my), new Point(W - mx, my), new Point(W - mx, H - my), new Point(mx, H - my) };
+        }
+
+        private void SetQuad(Point[] corners)
+        {
+            for (int i = 0; i < 4; i++)
+                quadPx[i] = corners[i];
+            UpdateQuadVisuals();
+        }
+
+        private void UpdateQuadVisuals()
+        {
+            if (mode != EditMode.Perspective || current == null)
+                return;
+
+            double k = ViewScale;
+            var v = quadPx.Select(p => new Point(p.X * k, p.Y * k)).ToArray();
+
+            var quad = new StreamGeometry();
+            using (StreamGeometryContext ctx = quad.Open())
+            {
+                ctx.BeginFigure(v[0], isFilled: true, isClosed: true);
+                ctx.PolyLineTo(new[] { v[1], v[2], v[3] }, isStroked: true, isSmoothJoin: false);
+            }
+            quad.Freeze();
+
+            perspectiveOutline.Data = quad;
+            perspectiveMask.Data = new CombinedGeometry(GeometryCombineMode.Exclude,
+                new RectangleGeometry(new Rect(0, 0, imageControl.ActualWidth, imageControl.ActualHeight)), quad);
+
+            // Dörtgenin içinde, düzeltilmiş sonucun nasıl hizalanacağını gösteren ızgara
+            var grid = new GeometryGroup();
+            for (int i = 1; i <= 3; i++)
+            {
+                double t = i / 4.0;
+                grid.Children.Add(new LineGeometry(Lerp(v[0], v[1], t), Lerp(v[3], v[2], t)));
+                grid.Children.Add(new LineGeometry(Lerp(v[0], v[3], t), Lerp(v[1], v[2], t)));
+            }
+            perspectiveGrid.Data = grid;
+
+            for (int i = 0; i < 4; i++)
+            {
+                Canvas.SetLeft(quadHandles[i], v[i].X - quadHandles[i].Width / 2);
+                Canvas.SetTop(quadHandles[i], v[i].Y - quadHandles[i].Height / 2);
+            }
+        }
+
+        private static Point Lerp(Point a, Point b, double t) => new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
+
+        private void PerspectiveCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (current == null)
+                return;
+
+            double k = ViewScale;
+            Point p = e.GetPosition(perspectiveCanvas);
+            if ((e.OriginalSource as FrameworkElement)?.Tag is int index)
+            {
+                quadDragIndex = index;
+            }
+            else
+            {
+                // Boş bir yere tıklanırsa en yakın köşe oraya taşınır
+                var px = new Point(p.X / k, p.Y / k);
+                quadDragIndex = Enumerable.Range(0, 4).OrderBy(i => (quadPx[i] - px).LengthSquared).First();
+                MoveQuadCorner(p);
+            }
+            perspectiveCanvas.CaptureMouse();
+            e.Handled = true;
+        }
+
+        private void PerspectiveCanvas_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (quadDragIndex < 0 || !perspectiveCanvas.IsMouseCaptured)
+                return;
+            MoveQuadCorner(e.GetPosition(perspectiveCanvas));
+        }
+
+        private void PerspectiveCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            quadDragIndex = -1;
+            perspectiveCanvas.ReleaseMouseCapture();
+            e.Handled = true;
+        }
+
+        private void MoveQuadCorner(Point viewPoint)
+        {
+            if (current == null || quadDragIndex < 0)
+                return;
+            double k = ViewScale;
+            quadPx[quadDragIndex] = new Point(
+                Math.Clamp(viewPoint.X / k, 0, current.PixelWidth),
+                Math.Clamp(viewPoint.Y / k, 0, current.PixelHeight));
+            UpdateQuadVisuals();
+        }
+
+        private async Task ApplyPerspectiveAsync()
+        {
+            if (current == null || mode != EditMode.Perspective)
+                return;
+
+            Point[] corners = ImageProcessor.OrderCorners(quadPx);
+            if (!ImageProcessor.IsConvexQuad(corners))
+            {
+                MessageBox.Show(this, "Köşeler geçerli bir dörtgen oluşturmuyor. Köşeleri belgenin dört köşesine yerleştirin.",
+                    "Perspektif düzelt", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            ExitMode();
+            await RunBusyAsync("Perspektif düzeltiliyor…", src => ImageProcessor.PerspectiveCorrect(src, corners), refit: true);
+        }
+
+        private void Perspective_Click(object sender, RoutedEventArgs e) => EnterMode(EditMode.Perspective);
+        private async void ApplyPerspective_Click(object sender, RoutedEventArgs e) => await ApplyPerspectiveAsync();
+        private void PerspectiveReset_Click(object sender, RoutedEventArgs e) => SetQuad(DefaultQuad());
+
+        private void PerspectiveDetect_Click(object sender, RoutedEventArgs e)
+        {
+            if (current == null)
+                return;
+            Point[]? detected = ImageProcessor.DetectDocument(current);
+            if (detected != null)
+                SetQuad(detected);
+            else
+                MessageBox.Show(this, "Belge kenarları otomatik bulunamadı. Köşeleri elle yerleştirin.",
+                    "Perspektif düzelt", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        #endregion
+
         #region Yeniden boyutlandırma
 
         private void ResizeWidth_TextChanged(object sender, TextChangedEventArgs e) =>
@@ -842,24 +1448,27 @@ namespace NebulaSimplePhotoEditor
         private void Save_Click(object sender, RoutedEventArgs e) => SaveAs();
         private void Undo_Click(object sender, RoutedEventArgs e) => Undo();
         private void Redo_Click(object sender, RoutedEventArgs e) => Redo();
+        private void RotateLeft_Click(object sender, RoutedEventArgs e) => RotateLeft();
+        private void RotateRight_Click(object sender, RoutedEventArgs e) => RotateRight();
+        private void Flip_Click(object sender, RoutedEventArgs e) => Flip();
 
-        private void RotateLeft_Click(object sender, RoutedEventArgs e)
+        private void RotateLeft()
         {
-            if (current == null) return;
+            if (current == null || isBusy) return;
             ExitMode();
             ApplyEdit(ImageProcessor.Rotate(current, 270), refit: true);
         }
 
-        private void RotateRight_Click(object sender, RoutedEventArgs e)
+        private void RotateRight()
         {
-            if (current == null) return;
+            if (current == null || isBusy) return;
             ExitMode();
             ApplyEdit(ImageProcessor.Rotate(current, 90), refit: true);
         }
 
-        private void Flip_Click(object sender, RoutedEventArgs e)
+        private void Flip()
         {
-            if (current == null) return;
+            if (current == null || isBusy) return;
             ExitMode();
             ApplyEdit(ImageProcessor.FlipHorizontal(current), refit: false);
         }
@@ -869,8 +1478,9 @@ namespace NebulaSimplePhotoEditor
         private void ApplyCrop_Click(object sender, RoutedEventArgs e) => ApplyCrop();
         private async void ApplyResize_Click(object sender, RoutedEventArgs e) => await ApplyResizeAsync();
         private void CancelMode_Click(object sender, RoutedEventArgs e) => ExitMode();
+        private async void Enhance_Click(object sender, RoutedEventArgs e) => await EnhanceAsync();
 
-        private async void Enhance_Click(object sender, RoutedEventArgs e)
+        private async Task EnhanceAsync()
         {
             ExitMode();
             await RunBusyAsync("Belge rengi geliştiriliyor…", ImageProcessor.EnhanceDocument, refit: false);
@@ -883,14 +1493,28 @@ namespace NebulaSimplePhotoEditor
 
         private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            if (isBusy || mode == EditMode.Crop)
+            // Açılır panellerdeki boş alana tıklamak pencereyi sürüklemesin
+            if (isBusy || helpOverlay.IsVisible || IsOverPopup())
                 return;
 
             if (e.ClickCount == 2)
             {
-                ShowOpenDialog();
+                // Resme çift tıklama: aç · çerçeveye / şeritlere çift tıklama: tam ekran
+                if (stage.IsMouseOver)
+                {
+                    if (mode == EditMode.None)
+                        ShowOpenDialog();
+                }
+                else
+                {
+                    ToggleMaximize();
+                }
+                e.Handled = true;
                 return;
             }
+
+            if (mode is EditMode.Crop or EditMode.Perspective or EditMode.Markup && stage.IsMouseOver)
+                return;
 
             if (!isMaximized && e.ButtonState == MouseButtonState.Pressed)
             {
@@ -898,16 +1522,26 @@ namespace NebulaSimplePhotoEditor
             }
         }
 
+        private bool IsOverPopup() =>
+            (settingsPopup.IsOpen && settingsPopup.Child.IsMouseOver) ||
+            (snipPopup.IsOpen && snipPopup.Child.IsMouseOver);
+
         private void Window_MouseWheel(object sender, MouseWheelEventArgs e)
         {
-            if (isBusy)
+            if (isBusy || IsOverPopup())
                 return;
-            ZoomBy(e.Delta > 0 ? 1.1 : 1 / 1.1);
+            // Çentikli farede 1 çentik = %15; hassas touchpad'lerin küçük adımları orantılı işlenir
+            Point p = e.GetPosition(stage);
+            ZoomBy(Math.Pow(ZoomPerNotch, e.Delta / WheelNotch), new Point(StageOrigin.X + p.X, StageOrigin.Y + p.Y));
             e.Handled = true;
         }
 
-        private void Window_MouseEnter(object sender, MouseEventArgs e) => ShowChrome(true);
-        private void Window_MouseLeave(object sender, MouseEventArgs e) => ShowChrome(false);
+        private void Placeholder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            if (!isBusy)
+                ShowOpenDialog();
+        }
 
         private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
@@ -917,7 +1551,10 @@ namespace NebulaSimplePhotoEditor
                 return;
             }
 
-            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            ModifierKeys mods = Keyboard.Modifiers;
+            bool ctrl = (mods & ModifierKeys.Control) != 0;
+            bool shift = (mods & ModifierKeys.Shift) != 0;
+            bool plain = (mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == 0;
 
             // Metin kutusunda yazarken yalnızca Enter/Esc'yi yakala
             if (Keyboard.FocusedElement is TextBox)
@@ -927,23 +1564,62 @@ namespace NebulaSimplePhotoEditor
                 return;
             }
 
+            if (helpOverlay.IsVisible)
+            {
+                if (e.Key is Key.Escape or Key.F1)
+                    ShowHelp(false);
+                e.Handled = true;
+                return;
+            }
+
+            // İşaretleme moduna özel tuşlar
+            if (mode == EditMode.Markup && HandleMarkupKey(e.Key, ctrl, plain))
+            {
+                e.Handled = true;
+                return;
+            }
+
             e.Handled = true;
             switch (e.Key)
             {
+                // Dosya
                 case Key.O when ctrl: ShowOpenDialog(); break;
                 case Key.S when ctrl: SaveAs(); break;
+                case Key.N when ctrl: StartSnip(null); break;
+                case Key.C when ctrl: CopyToClipboard(); break;
+                case Key.V when ctrl: PasteFromClipboard(); break;
                 case Key.Z when ctrl: Undo(); break;
                 case Key.Y when ctrl: Redo(); break;
+
+                // Görünüm
                 case Key.D0 when ctrl:
-                case Key.NumPad0 when ctrl: FitWindowToImage(keepCenter: true); break;
-                case Key.OemPlus when ctrl:
-                case Key.Add when ctrl: ZoomBy(1.1); break;
-                case Key.OemMinus when ctrl:
-                case Key.Subtract when ctrl: ZoomBy(1 / 1.1); break;
+                case Key.NumPad0 when ctrl:
+                case Key.F when plain && HasImage && mode == EditMode.None: FitWindowToImage(keepCenter: true); break;
+                case Key.D1 when ctrl:
+                case Key.NumPad1 when ctrl: ZoomTo(1); break;
+                case Key.OemPlus when ctrl || plain:
+                case Key.Add: ZoomBy(ZoomStepKeyboard); break;
+                case Key.OemMinus when ctrl || plain:
+                case Key.Subtract: ZoomBy(1 / ZoomStepKeyboard); break;
                 case Key.F11: ToggleMaximize(); break;
-                case Key.Left: Navigate(-1); break;
-                case Key.Right: Navigate(1); break;
+                case Key.F1: ShowHelp(true); break;
+                case Key.Left when mode == EditMode.None: Navigate(-1); break;
+                case Key.Right when mode == EditMode.None: Navigate(1); break;
+
+                // Düzenleme (tek tuş)
+                case Key.C when plain && mode != EditMode.Crop: EnterMode(EditMode.Crop); break;
+                case Key.P when plain: EnterMode(EditMode.Perspective); break;
+                case Key.M when plain: EnterMode(EditMode.Markup); break;
+                case Key.B when plain: EnterMode(EditMode.Resize); break;
+                case Key.E when plain && mode == EditMode.None: await EnhanceAsync(); break;
+                case Key.R when plain && shift:
+                case Key.L when plain: RotateLeft(); break;
+                case Key.R when plain: RotateRight(); break;
+                case Key.H when plain: Flip(); break;
+
                 case Key.Enter when mode == EditMode.Crop: ApplyCrop(); break;
+                case Key.Enter when mode == EditMode.Perspective: await ApplyPerspectiveAsync(); break;
+                case Key.Enter when mode == EditMode.Markup: ApplyMarkup(); break;
                 case Key.Escape:
                     if (mode != EditMode.None) ExitMode();
                     else if (isMaximized) ToggleMaximize();
@@ -971,8 +1647,27 @@ namespace NebulaSimplePhotoEditor
 
         private void Window_Closing(object? sender, CancelEventArgs e)
         {
-            if (isBusy || !ConfirmDiscardChanges())
+            if (isBusy)
+            {
                 e.Cancel = true;
+                return;
+            }
+
+            // Kapat düğmesi: sistem tepsisine gizlen (resim ve değişiklikler korunur)
+            if (!exitRequested && settings.CloseToTray && tray != null)
+            {
+                e.Cancel = true;
+                HideToTray();
+                return;
+            }
+
+            if (!ConfirmDiscardChanges())
+            {
+                e.Cancel = true;
+                exitRequested = false;
+                return;
+            }
+            DisposeTray();
         }
 
         #endregion

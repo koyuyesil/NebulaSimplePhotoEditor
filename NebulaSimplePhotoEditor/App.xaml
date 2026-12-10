@@ -5,34 +5,56 @@
              StartupUri="MainWindow.xaml">
     <Application.Resources>
 
-        <!-- Renkler -->
+        <!--
+            Tema renkleri. Değerler çalışma anında ThemeManager tarafından değiştirilir
+            (açık / koyu / sistem, şeffaf / opak / siyah çerçeve); bu yüzden kullanıldıkları
+            her yerde DynamicResource ile başvurulur. Buradakiler koyu temanın varsayılanlarıdır.
+        -->
+        <SolidColorBrush x:Key="FrameBackground" Color="#FF161618" />
+        <SolidColorBrush x:Key="StageBackground" Color="#FF0D0D0F" />
         <SolidColorBrush x:Key="ChromeBackground" Color="#E61F2023" />
         <SolidColorBrush x:Key="ChromeBorder" Color="#30FFFFFF" />
         <SolidColorBrush x:Key="ChromeForeground" Color="#FFF2F2F2" />
+        <SolidColorBrush x:Key="ChromeSecondary" Color="#B3FFFFFF" />
+        <SolidColorBrush x:Key="ChromeMuted" Color="#66FFFFFF" />
         <SolidColorBrush x:Key="ChromeHover" Color="#24FFFFFF" />
         <SolidColorBrush x:Key="ChromePressed" Color="#40FFFFFF" />
+        <SolidColorBrush x:Key="SeparatorBrush" Color="#30FFFFFF" />
+        <SolidColorBrush x:Key="InputBackground" Color="#26FFFFFF" />
+        <SolidColorBrush x:Key="InputBorder" Color="#40FFFFFF" />
+
         <SolidColorBrush x:Key="AccentBrush" Color="#FF3D8BFD" />
-        <SolidColorBrush x:Key="CanvasBackground" Color="#FF161618" />
+        <SolidColorBrush x:Key="OnAccentBrush" Color="White" />
+
+        <!-- "SELECT IMAGE" ve başlık için nebula gradyanı -->
+        <LinearGradientBrush x:Key="NebulaGradient" StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#FF6FB6FF" Offset="0" />
+            <GradientStop Color="#FFB388FF" Offset="0.5" />
+            <GradientStop Color="#FFFF80C8" Offset="1" />
+        </LinearGradientBrush>
 
         <FontFamily x:Key="IconFont">Segoe MDL2 Assets</FontFamily>
+        <!-- Windows ile gelen zarif, kaligrafik yazı tipi; yoksa Segoe Script'e düşer -->
+        <FontFamily x:Key="ArtisticFont">Gabriola, Segoe Script, Segoe UI</FontFamily>
 
         <!-- Yüzen panel (araç çubukları) -->
         <Style x:Key="FloatingPanel" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource ChromeBackground}" />
-            <Setter Property="BorderBrush" Value="{StaticResource ChromeBorder}" />
+            <Setter Property="Background" Value="{DynamicResource ChromeBackground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ChromeBorder}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="12" />
             <Setter Property="Padding" Value="4" />
+            <Setter Property="TextElement.Foreground" Value="{DynamicResource ChromeForeground}" />
             <Setter Property="Effect">
                 <Setter.Value>
-                    <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.5" Color="Black" />
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="3" Direction="270" Opacity="0.35" Color="Black" />
                 </Setter.Value>
             </Setter>
         </Style>
 
         <!-- Simge butonu -->
         <Style x:Key="ToolButton" TargetType="Button">
-            <Setter Property="Foreground" Value="{StaticResource ChromeForeground}" />
+            <Setter Property="Foreground" Value="{DynamicResource ChromeForeground}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
             <Setter Property="FontSize" Value="16" />
@@ -53,13 +75,14 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="active">
-                                <Setter TargetName="bg" Property="Background" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="bg" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="overlay" Property="Background" Value="{StaticResource ChromeHover}" />
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromeHover}" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="overlay" Property="Background" Value="{StaticResource ChromePressed}" />
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromePressed}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.35" />
@@ -68,6 +91,14 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- Vurgu renkli (uygula) butonu -->
+        <Style x:Key="AccentToolButton" TargetType="Button" BasedOn="{StaticResource ToolButton}">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
         </Style>
 
         <!-- Yazılı küçük buton -->
@@ -96,9 +127,11 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="bg" Property="Background" Value="#FFE81123" />
+                                <Setter Property="Foreground" Value="White" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="bg" Property="Background" Value="#FFF1707A" />
+                                <Setter Property="Foreground" Value="White" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -106,9 +139,9 @@
             </Setter>
         </Style>
 
-        <!-- En-boy oranı seçici (çip) -->
+        <!-- Seçici çip (en-boy oranı, tema, çerçeve) -->
         <Style x:Key="ChipRadio" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="{StaticResource ChromeForeground}" />
+            <Setter Property="Foreground" Value="{DynamicResource ChromeForeground}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Margin" Value="1" />
             <Setter Property="Cursor" Value="Hand" />
@@ -123,10 +156,14 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="bg" Property="Background" Value="{StaticResource AccentBrush}" />
+                                <Setter TargetName="bg" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="overlay" Property="Background" Value="{StaticResource ChromeHover}" />
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromeHover}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -134,8 +171,147 @@
             </Setter>
         </Style>
 
+        <!-- Simgeli seçici (işaretleme aracı, kalınlık) -->
+        <Style x:Key="IconRadio" TargetType="RadioButton" BasedOn="{StaticResource ChipRadio}">
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid>
+                            <Border x:Name="bg" Background="Transparent" CornerRadius="8" />
+                            <Border x:Name="overlay" Background="Transparent" CornerRadius="8" />
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="bg" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromeHover}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Renk seçici: daire, seçiliyken vurgu halkası -->
+        <Style x:Key="SwatchRadio" TargetType="RadioButton">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="1,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Background="Transparent">
+                            <Ellipse x:Name="ring" Width="22" Height="22" Stroke="Transparent" StrokeThickness="2" />
+                            <Ellipse Width="14" Height="14" Fill="{TemplateBinding Background}"
+                                     Stroke="{DynamicResource ChromeBorder}" StrokeThickness="1" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource ChromeHover}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource AccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Aç / kapa çipi -->
+        <Style x:Key="ChipToggle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource ChromeForeground}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Margin" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid>
+                            <Border x:Name="bg" Background="{DynamicResource InputBackground}" CornerRadius="8" />
+                            <Border x:Name="overlay" Background="Transparent" CornerRadius="8" />
+                            <StackPanel Orientation="Horizontal" Margin="9,6">
+                                <TextBlock x:Name="check" Text="&#xE739;" FontFamily="{StaticResource IconFont}" FontSize="12"
+                                           VerticalAlignment="Center" Margin="0,0,7,0" />
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="bg" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="check" Property="Text" Value="&#xE73D;" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromeHover}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Açılır menü satırı -->
+        <Style x:Key="MenuButton" TargetType="Button" BasedOn="{StaticResource TextButton}">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Padding" Value="10,0,16,0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="overlay" Background="Transparent" CornerRadius="8" />
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" Margin="{TemplateBinding Padding}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromeHover}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="overlay" Property="Background" Value="{DynamicResource ChromePressed}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MenuIcon" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="Width" Value="26" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
+        <!-- Boş ekrandaki büyük ekran alıntısı butonları -->
+        <Style x:Key="SnipButton" TargetType="Button" BasedOn="{StaticResource TextButton}">
+            <Setter Property="Width" Value="92" />
+            <Setter Property="Height" Value="70" />
+            <Setter Property="Margin" Value="4,0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="{DynamicResource InputBackground}" />
+        </Style>
+
+        <Style x:Key="SnipIcon" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+            <Setter Property="FontSize" Value="22" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+
         <Style x:Key="PanelLabel" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#B3FFFFFF" />
+            <Setter Property="Foreground" Value="{DynamicResource ChromeSecondary}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="VerticalAlignment" Value="Center" />
             <Setter Property="Margin" Value="6,0,4,0" />
@@ -147,17 +323,74 @@
             <Setter Property="Padding" Value="4,0" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
-            <Setter Property="Background" Value="#26FFFFFF" />
-            <Setter Property="Foreground" Value="White" />
-            <Setter Property="CaretBrush" Value="White" />
-            <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
-            <Setter Property="BorderBrush" Value="#40FFFFFF" />
+            <Setter Property="Background" Value="{DynamicResource InputBackground}" />
+            <Setter Property="Foreground" Value="{DynamicResource ChromeForeground}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource ChromeForeground}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource InputBorder}" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
 
         <Style x:Key="PanelSeparator" TargetType="Rectangle">
-            <Setter Property="Fill" Value="#30FFFFFF" />
+            <Setter Property="Fill" Value="{DynamicResource SeparatorBrush}" />
             <Setter Property="Margin" Value="4" />
+        </Style>
+
+        <!-- İnce, temaya uyumlu kaydırıcı -->
+        <Style x:Key="SliderThumb" TargetType="Thumb">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Ellipse Width="14" Height="14" Fill="{DynamicResource AccentBrush}"
+                                 Stroke="{DynamicResource OnAccentBrush}" StrokeThickness="2" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="SliderTrackPart" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent">
+                            <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ThemedSlider" TargetType="Slider">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="IsMoveToPointEnabled" Value="True" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Style="{StaticResource SliderTrackPart}" Background="{DynamicResource AccentBrush}"
+                                              Command="Slider.DecreaseLarge" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Style="{StaticResource SliderTrackPart}" Background="{DynamicResource InputBorder}"
+                                              Command="Slider.IncreaseLarge" />
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Style="{StaticResource SliderThumb}" />
+                            </Track.Thumb>
+                        </Track>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
     </Application.Resources>
