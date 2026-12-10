@@ -31,7 +31,7 @@ namespace NebulaSimplePhotoEditor
         private readonly List<InkStroke> inkStrokes = new();
         private MarkTool markTool = MarkTool.Pen;
         private Color penColor = Color.FromRgb(0xE8, 0x11, 0x23);
-        private Color highlighterColor = Color.FromRgb(0xFF, 0xE6, 0x00);
+        private Color highlighterColor = Color.FromRgb(0xFF, 0xFF, 0x00);
         private double markWidth = 4;                 // ekran pikseli (o anki zoom'da görünen kalınlık)
         private InkStroke? activeStroke;
         private bool syncingMarkUi = true;     // XAML yüklenirken (IsChecked="True") olaylar yok sayılır
@@ -51,7 +51,8 @@ namespace NebulaSimplePhotoEditor
             inkLayer.Children.Clear();
             UpdateInkScale();
             SyncMarkupUi();
-            ShowToast("Shift basılı tutarak düz (yatay / dikey) çizgi çizin");
+            // Uzun ipucu: varsayılandan 1 sn fazla ekranda kalır
+            ShowToast("K kalem · V vurgulayıcı · S silgi · 1/2/3 kalınlık · Shift: düz çizgi · Enter: uygula", extraMs: 1000);
         }
 
         private void EndMarkup()
@@ -91,8 +92,21 @@ namespace NebulaSimplePhotoEditor
         {
             if (syncingMarkUi || sender is not RadioButton { Tag: string tag } || !Enum.TryParse(tag, out MarkTool tool))
                 return;
+            SetMarkTool(tool);
+        }
+
+        private void SetMarkTool(MarkTool tool)
+        {
+            bool changed = markTool != tool;
             markTool = tool;
             SyncMarkupUi();
+            if (changed)
+                ShowToast(tool switch
+                {
+                    MarkTool.Highlighter => "Vurgulayıcı (V) · Shift: düz çizgi · 1/2/3 kalınlık · Ctrl+Z: son çizgiyi geri al",
+                    MarkTool.Eraser => "Silgi (S) · dokunduğunuz çizgiyi siler · Ctrl+Z: geri al",
+                    _ => "Kalem (K) · Shift: düz çizgi · 1/2/3 kalınlık · Ctrl+Z: son çizgiyi geri al"
+                });
         }
 
         private void Swatch_Checked(object sender, RoutedEventArgs e)
@@ -121,9 +135,9 @@ namespace NebulaSimplePhotoEditor
             switch (key)
             {
                 case Key.Z when ctrl: UndoStroke(); return true;
-                case Key.K when plain: markTool = MarkTool.Pen; break;
-                case Key.V when plain: markTool = MarkTool.Highlighter; break;
-                case Key.S when plain: markTool = MarkTool.Eraser; break;
+                case Key.K when plain: SetMarkTool(MarkTool.Pen); return true;
+                case Key.V when plain: SetMarkTool(MarkTool.Highlighter); return true;
+                case Key.S when plain: SetMarkTool(MarkTool.Eraser); return true;
                 case Key.D1 when plain: markWidth = 2; break;
                 case Key.D2 when plain: markWidth = 4; break;
                 case Key.D3 when plain: markWidth = 8; break;

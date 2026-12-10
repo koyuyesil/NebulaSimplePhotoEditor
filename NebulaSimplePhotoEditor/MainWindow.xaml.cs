@@ -902,6 +902,7 @@ namespace NebulaSimplePhotoEditor
                 cropRatioFlipped = false;
                 ratioFree.IsChecked = true;
                 UpdateCropVisuals();
+                ShowToast("Kenarları ve köşeleri sürükleyin · Enter: kırp · Esc: iptal");
             }
             else if (newMode == EditMode.Resize)
             {
@@ -912,10 +913,12 @@ namespace NebulaSimplePhotoEditor
                 btnLockRatio.Tag = lockResizeRatio ? "active" : null;
                 txtWidth.Focus();
                 txtWidth.SelectAll();
+                ShowToast("Genişlik veya yükseklik yazın · Enter: uygula · Esc: iptal");
             }
             else if (newMode == EditMode.Perspective)
             {
                 SetQuad(ImageProcessor.DetectDocument(current) ?? DefaultQuad());
+                ShowToast("Köşeleri belgenin köşelerine sürükleyin · Enter: düzelt · Esc: iptal");
             }
             else if (newMode == EditMode.Markup)
             {

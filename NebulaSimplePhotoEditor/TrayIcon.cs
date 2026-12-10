@@ -7,41 +7,41 @@ using Drawing = System.Drawing;
 namespace NebulaSimplePhotoEditor
 {
     /// <summary>
-    /// Sistem tepsisi simgesi. Sol tık: son kullanılan modda ekran alıntısı; sağ tık: menü.
+    /// Sistem tepsisi simgesi. Sol tık: son kullanılan modda ekran alıntısı; sağ tık: temaya uygun <see cref="TrayMenu"/>.
     /// </summary>
     internal sealed class TrayIcon : IDisposable
     {
         private readonly Forms.NotifyIcon notifyIcon;
         private readonly Drawing.Icon icon;
+        private TrayMenu? menu;
 
-        public TrayIcon(Action<SnipMode?> snip, Action show, Action open, Action exit)
+        /// <param name="currentMode">Menüde işaretlenecek varsayılan (son kullanılan) alıntı modu.</param>
+        public TrayIcon(Func<SnipMode> currentMode, Action<SnipMode?> snip, Action show, Action open,
+            Action settings, Action exit)
         {
             icon = AppIcon.CreateDrawingIcon(32);
-            var menu = new Forms.ContextMenuStrip { ShowImageMargin = false };
-            menu.Items.Add("Dikdörtgen alıntı", null, (_, _) => snip(SnipMode.Rectangle));
-            menu.Items.Add("Serbest biçim alıntı", null, (_, _) => snip(SnipMode.FreeForm));
-            menu.Items.Add("Pencere alıntısı", null, (_, _) => snip(SnipMode.Window));
-            menu.Items.Add("Tam ekran alıntısı", null, (_, _) => snip(SnipMode.FullScreen));
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("Nebula'yı göster", null, (_, _) => show());
-            menu.Items.Add("Resim aç…", null, (_, _) => open());
-            menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("Çıkış", null, (_, _) => exit());
-            ((Forms.ToolStripMenuItem)menu.Items[0]).Font =
-                new Drawing.Font(menu.Font, Drawing.FontStyle.Bold);
-
             notifyIcon = new Forms.NotifyIcon
             {
                 Icon = icon,
                 Text = "Nebula · Tıkla: ekran alıntısı (Ctrl+PrtSc)",
-                ContextMenuStrip = menu,
                 Visible = true
             };
             notifyIcon.MouseClick += (_, e) =>
             {
                 if (e.Button == Forms.MouseButtons.Left)
                     snip(null);
+                else if (e.Button == Forms.MouseButtons.Right)
+                    ShowMenu(currentMode(), m => snip(m), show, open, settings, exit);
             };
+        }
+
+        private void ShowMenu(SnipMode current, Action<SnipMode> snip, Action show, Action open, Action settings, Action exit)
+        {
+            menu?.Close();
+            Drawing.Point cursor = Forms.Cursor.Position;
+            menu = new TrayMenu(current, snip, show, open, settings, exit);
+            menu.Closed += (s, _) => { if (ReferenceEquals(menu, s)) menu = null; };
+            menu.ShowAt(Forms.Screen.FromPoint(cursor), cursor);
         }
 
         public void ShowBalloon(string title, string text) =>
@@ -49,6 +49,7 @@ namespace NebulaSimplePhotoEditor
 
         public void Dispose()
         {
+            menu?.Close();
             notifyIcon.Visible = false;
             notifyIcon.Dispose();
             icon.Dispose();

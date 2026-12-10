@@ -22,11 +22,14 @@ namespace NebulaSimplePhotoEditor
         {
             Icon = AppIcon.CreateImageSource(64);
             tray = new TrayIcon(
+                currentMode: () => settings.SnipMode,
                 snip: m => StartSnip(m),
                 show: ShowFromTray,
                 open: () => { ShowFromTray(); ShowOpenDialog(); },
+                settings: () => { ShowFromTray(); settingsPopup.IsOpen = true; },
                 exit: ExitApplication);
             trayToggle.IsChecked = settings.CloseToTray;
+            autoStartToggle.IsChecked = AutoStart.IsEnabled;
             BuildHelp();
 
             SourceInitialized += (_, _) =>
@@ -248,17 +251,31 @@ namespace NebulaSimplePhotoEditor
             settings.Save();
         }
 
+        private void AutoStartToggle_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                AutoStart.SetEnabled(autoStartToggle.IsChecked == true);
+            }
+            catch (Exception ex)
+            {
+                ShowToast("Başlangıç ayarı kaydedilemedi: " + ex.Message);
+            }
+            autoStartToggle.IsChecked = AutoStart.IsEnabled;
+        }
+
         #endregion
 
         #region Bildirim ve yardım
 
-        private void ShowToast(string message)
+        /// <param name="extraMs">Uzun ipuçları için varsayılan sürenin üstüne eklenecek bekleme.</param>
+        private void ShowToast(string message, int extraMs = 0)
         {
             toastText.Text = message;
             var animation = new DoubleAnimationUsingKeyFrames();
             animation.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(160))));
-            animation.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(2600))));
-            animation.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(3000))));
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(2600 + extraMs))));
+            animation.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(3000 + extraMs))));
             toast.BeginAnimation(OpacityProperty, animation);
         }
 
