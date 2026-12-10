@@ -1508,7 +1508,7 @@ namespace NebulaSimplePhotoEditor
                     if (mode == EditMode.None)
                         ShowOpenDialog();
                 }
-                else
+                else if (!IsOverToolbar(e.GetPosition(this)))
                 {
                     ToggleMaximize();
                 }
@@ -1523,6 +1523,22 @@ namespace NebulaSimplePhotoEditor
             {
                 try { DragMove(); } catch (InvalidOperationException) { }
             }
+        }
+
+        /// <summary>
+        /// Nokta bir butonun ya da araç çubuğunun üstünde mi? Devre dışı butonlar (ör. son adımı geri alınca
+        /// kapanan "Geri al") tıklamayı almaz ve olay pencereye düşer; VisualTreeHelper devre dışı öğeleri de bulur.
+        /// </summary>
+        private bool IsOverToolbar(Point point)
+        {
+            var panelStyle = (Style)FindResource("FloatingPanel");
+            for (DependencyObject? d = VisualTreeHelper.HitTest(this, point)?.VisualHit; d != null;
+                 d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            {
+                if (d is ButtonBase || (d is Border border && border.Style == panelStyle))
+                    return true;
+            }
+            return false;
         }
 
         private bool IsOverPopup() =>
